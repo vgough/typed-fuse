@@ -78,12 +78,19 @@ This minimal example shows the callback shapes. A mountable filesystem also need
 directory root plus the relevant lookup and directory-reading operations; see
 [`examples/hello_ll.rs`](examples/hello_ll.rs) for a complete implementation.
 
-`SessionConfig` controls dispatch. Its default is a ten-worker pool with no idle
+`SessionConfig` controls dispatch and kernel cache TTLs (`entry_ttl`, `attr_ttl`, and
+`negative_ttl`, all defaulting to 1 second). Its default is a ten-worker pool with no idle
 retirement and `clone_fd` disabled. Libfuse limits `max_threads` to 100,000:
 
 ```rust
+use std::time::Duration;
 use typed_fuse::{SessionConfig, ThreadingMode};
-let config = SessionConfig { threading: ThreadingMode::SingleThreaded };
+let config = SessionConfig {
+    threading: ThreadingMode::SingleThreaded,
+    entry_ttl: Duration::from_secs(5),
+    attr_ttl: Duration::from_secs(5),
+    negative_ttl: Duration::ZERO,
+};
 // Session::new_with_config(fs, &options, config)?;
 ```
 

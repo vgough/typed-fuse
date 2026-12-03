@@ -195,25 +195,32 @@ fn check_mounted_request_correlation(threading: ThreadingMode) {
         std::fs::write(backing.path().join(file), []).unwrap();
     }
 
-    with_mounted(filesystem, SessionConfig { threading }, |mounted_at| {
-        thread::scope(|scope| {
-            for file in PROBED {
-                scope.spawn(move || std::fs::metadata(mounted_at.join(file)).unwrap());
-            }
-        });
-        let ids = ids.lock().unwrap();
-        assert!(ids.handled.len() >= 2);
-        let handled: HashSet<_> = ids.handled.iter().copied().collect();
-        assert_eq!(handled.len(), ids.handled.len());
-        // Other processes may look up these names too, and such a lookup can
-        // be admitted but not yet handled when the lock is taken, so only
-        // require that every handled lookup reused its admission's ID.
-        assert!(
-            handled.is_subset(&ids.admitted),
-            "handled {handled:?} not all admitted {:?}",
-            ids.admitted
-        );
-    });
+    with_mounted(
+        filesystem,
+        SessionConfig {
+            threading,
+            ..SessionConfig::default()
+        },
+        |mounted_at| {
+            thread::scope(|scope| {
+                for file in PROBED {
+                    scope.spawn(move || std::fs::metadata(mounted_at.join(file)).unwrap());
+                }
+            });
+            let ids = ids.lock().unwrap();
+            assert!(ids.handled.len() >= 2);
+            let handled: HashSet<_> = ids.handled.iter().copied().collect();
+            assert_eq!(handled.len(), ids.handled.len());
+            // Other processes may look up these names too, and such a lookup can
+            // be admitted but not yet handled when the lock is taken, so only
+            // require that every handled lookup reused its admission's ID.
+            assert!(
+                handled.is_subset(&ids.admitted),
+                "handled {handled:?} not all admitted {:?}",
+                ids.admitted
+            );
+        },
+    );
 }
 
 #[test]

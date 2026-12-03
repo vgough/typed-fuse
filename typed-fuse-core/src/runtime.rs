@@ -360,6 +360,10 @@ impl<F: NodeFs> HandleTable<F> {
     }
 }
 
+/// Default kernel cache timeout (1 second) for positive entries, attributes,
+/// and negative lookups.
+pub const DEFAULT_TTL: Duration = Duration::from_secs(1);
+
 /// Runs a [`NodeFs`] behind FUSE's numeric interface. It assigns inode and
 /// handle numbers, tracks the kernel's lookup counts and the open handles
 /// on each node, and keeps nodes and handles alive while requests are using
@@ -368,7 +372,8 @@ pub struct Runtime<F: NodeFs> {
     fs: F,
     shared: Arc<Shared<F::Node>>,
     handles: Mutex<HandleTable<F>>,
-    ttl: Duration,
+    entry_ttl: Duration,
+    attr_ttl: Duration,
     negative_ttl: Duration,
     parallel_dirops: bool,
 }
@@ -400,23 +405,36 @@ impl<F: NodeFs> Runtime<F> {
             fs,
             shared,
             handles: Mutex::new(HandleTable::new()),
-            ttl: Duration::from_secs(1),
-            negative_ttl: Duration::from_secs(1),
+            entry_ttl: DEFAULT_TTL,
+            attr_ttl: DEFAULT_TTL,
+            negative_ttl: DEFAULT_TTL,
             parallel_dirops: false,
         }
     }
 
-    pub fn ttl(&self) -> Duration {
-        self.ttl
+    pub fn entry_ttl(&self) -> Duration {
+        self.entry_ttl
+    }
+    pub fn attr_ttl(&self) -> Duration {
+        self.attr_ttl
     }
     pub fn negative_ttl(&self) -> Duration {
         self.negative_ttl
     }
-    pub fn set_ttl(&mut self, ttl: Duration) {
-        self.ttl = ttl;
+    pub fn set_entry_ttl(&mut self, ttl: Duration) {
+        self.entry_ttl = ttl;
+    }
+    pub fn set_attr_ttl(&mut self, ttl: Duration) {
+        self.attr_ttl = ttl;
     }
     pub fn set_negative_ttl(&mut self, ttl: Duration) {
         self.negative_ttl = ttl;
+    }
+    /// Sets both [`entry_ttl`](Self::set_entry_ttl) and
+    /// [`attr_ttl`](Self::set_attr_ttl) to `ttl`.
+    pub fn set_ttl(&mut self, ttl: Duration) {
+        self.entry_ttl = ttl;
+        self.attr_ttl = ttl;
     }
     #[doc(hidden)]
     pub fn set_parallel_dirops(&mut self, enabled: bool) {
@@ -1575,5 +1593,29 @@ mod tests {
         );
         assert!(rt.getattr(1, None, &caller()).is_ok());
         assert_eq!(lock(&rt.shared.table).map.get(&1).unwrap().leases, 0);
+    }
+
+    #[test]
+    fn ttl_defaults_and_overrides() {
+        let mut rt = Runtime::new(Mini);
+        assert_eq!(rt.entry_ttl(), DEFAULT_TTL);
+        assert_eq!(rt.attr_ttl(), DEFAULT_TTL);
+        assert_eq!(rt.negative_ttl(), DEFAULT_TTL);
+
+        let entry_ttl = Duration::from_secs(5);
+        let attr_ttl = Duration::from_secs(10);
+        let negative_ttl = Duration::ZERO;
+        rt.set_entry_ttl(entry_ttl);
+        rt.set_attr_ttl(attr_ttl);
+        rt.set_negative_ttl(negative_ttl);
+        assert_eq!(rt.entry_ttl(), entry_ttl);
+        assert_eq!(rt.attr_ttl(), attr_ttl);
+        assert_eq!(rt.negative_ttl(), negative_ttl);
+
+        let shared_ttl = Duration::from_millis(250);
+        rt.set_ttl(shared_ttl);
+        assert_eq!(rt.entry_ttl(), shared_ttl);
+        assert_eq!(rt.attr_ttl(), shared_ttl);
+        assert_eq!(rt.negative_ttl(), negative_ttl);
     }
 }
