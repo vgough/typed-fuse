@@ -11,6 +11,7 @@ use crate::{
     ThreadingMode,
 };
 use std::path::Path;
+use std::time::Duration;
 
 /// Mount settings for a `PathFilesystem`-based daemon.
 pub struct MountConfig {
@@ -28,12 +29,19 @@ pub struct MountConfig {
     pub volname: Option<String>,
     /// Additional raw mount option words, without any `-o` prefix.
     pub extra_options: Vec<String>,
+    /// How long the kernel may cache positive directory entry lookups (`entry_timeout`).
+    pub entry_ttl: Duration,
+    /// How long the kernel may cache node attributes (`attr_timeout`).
+    pub attr_ttl: Duration,
+    /// How long the kernel may cache negative lookup results (`Duration::ZERO` disables caching).
+    pub negative_ttl: Duration,
 }
 
 impl MountConfig {
     /// A config with sensible defaults for `fs_name` (`default_permissions`
-    /// on, everything else off).
+    /// on, everything else off, and [`SessionConfig::default`] TTLs).
     pub fn new(fs_name: impl Into<String>) -> Self {
+        let session = SessionConfig::default();
         Self {
             fs_name: fs_name.into(),
             subtype: None,
@@ -44,6 +52,9 @@ impl MountConfig {
             nonempty: false,
             volname: None,
             extra_options: Vec::new(),
+            entry_ttl: session.entry_ttl,
+            attr_ttl: session.attr_ttl,
+            negative_ttl: session.negative_ttl,
         }
     }
 
@@ -130,6 +141,20 @@ pub fn build_mount_options(cfg: &MountConfig) -> Vec<MountOption> {
     options
 }
 
+/// Builds a [`SessionConfig`] from `cfg` and the requested threading mode.
+pub fn build_session_config(cfg: &MountConfig, single_thread: bool) -> SessionConfig {
+    SessionConfig {
+        threading: if single_thread {
+            ThreadingMode::SingleThreaded
+        } else {
+            ThreadingMode::MultiThreaded(ThreadPoolConfig::default())
+        },
+        entry_ttl: cfg.entry_ttl,
+        attr_ttl: cfg.attr_ttl,
+        negative_ttl: cfg.negative_ttl,
+    }
+}
+
 /// Mounts `fs` synchronously and runs libfuse's single- or multi-threaded
 /// request loop until unmounted or signalled.
 ///
@@ -145,13 +170,7 @@ where
     FS: PathFilesystem + 'static,
 {
     let adapter = PathNodeFs::new(fs);
-    let session_config = SessionConfig {
-        threading: if single_thread {
-            ThreadingMode::SingleThreaded
-        } else {
-            ThreadingMode::MultiThreaded(ThreadPoolConfig::default())
-        },
-    };
+    let session_config = build_session_config(cfg, single_thread);
     let options = build_mount_options(cfg);
     let mut session = Session::new_with_config(adapter, &options, session_config)?;
     session.mount(mount_point)?;
@@ -174,6 +193,7 @@ mod tests {
             nonempty: true,
             volname: Some("Encrypted Files".to_string()),
             extra_options: Vec::new(),
+            ..MountConfig::new("encfs-test")
         };
         config.parse_option_words(["noatime"]);
 
@@ -240,5 +260,37 @@ mod tests {
         config.parse_option_words(["ro"]);
         assert!(config.read_only);
         assert!(config.extra_options.is_empty());
+    }
+
+    #[test]
+    fn mount_config_defaults_match_session_config_ttls() {
+        let mount_cfg = MountConfig::new("fs");
+        let session_cfg = SessionConfig::default();
+        assert_eq!(mount_cfg.entry_ttl, session_cfg.entry_ttl);
+        assert_eq!(mount_cfg.attr_ttl, session_cfg.attr_ttl);
+        assert_eq!(mount_cfg.negative_ttl, session_cfg.negative_ttl);
+    }
+
+    #[test]
+    fn build_session_config_forwards_ttls_and_threading() {
+        let mut cfg = MountConfig::new("fs");
+        cfg.entry_ttl = Duration::from_secs(12);
+        cfg.attr_ttl = Duration::from_millis(500);
+        cfg.negative_ttl = Duration::ZERO;
+
+        let single = build_session_config(&cfg, true);
+        assert_eq!(single.threading, ThreadingMode::SingleThreaded);
+        assert_eq!(single.entry_ttl, Duration::from_secs(12));
+        assert_eq!(single.attr_ttl, Duration::from_millis(500));
+        assert_eq!(single.negative_ttl, Duration::ZERO);
+
+        let multi = build_session_config(&cfg, false);
+        assert_eq!(
+            multi.threading,
+            ThreadingMode::MultiThreaded(ThreadPoolConfig::default())
+        );
+        assert_eq!(multi.entry_ttl, Duration::from_secs(12));
+        assert_eq!(multi.attr_ttl, Duration::from_millis(500));
+        assert_eq!(multi.negative_ttl, Duration::ZERO);
     }
 }

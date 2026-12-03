@@ -201,9 +201,12 @@ filesystem's `forget` hook runs only when a positive lookup count transitions to
 notification, not permission to destroy payload state, because links or handles may still retain
 the node.
 
-Positive and negative lookup replies are cached for one second by default. `Runtime` exposes
-`set_ttl` and `set_negative_ttl` for direct users; `Session` currently constructs its runtime with
-those defaults and has no TTL field in `SessionConfig`.
+Positive entries, node attributes, and negative lookup replies are each cached for one second
+(`DEFAULT_TTL`) by default. `Runtime` exposes `set_entry_ttl`, `set_attr_ttl`, `set_negative_ttl`,
+and the `set_ttl` shorthand for direct users; `SessionConfig` and `MountConfig` expose `entry_ttl`,
+`attr_ttl`, and `negative_ttl` so filesystem creators can override them at mount/session setup.
+Setting `negative_ttl` to `Duration::ZERO` replies with `ENOENT` directly instead of populating the
+kernel's negative-lookup cache.
 
 ### File-handle lifetime
 
@@ -401,12 +404,14 @@ session.run()?;
 unmounts it, destroys the libfuse session, and then drops the runtime. A `Session` is deliberately
 not `Send`; libfuse worker threads share only its synchronized runtime.
 
-`SessionConfig` controls dispatch:
+`SessionConfig` controls dispatch and kernel cache TTLs:
 
 - the default is `MultiThreaded` with 10 maximum workers, no explicit idle-worker retirement, and
   `clone_fd == false`;
-- libfuse's supported maximum is 100,000 workers; and
-- `SingleThreaded` prevents callback overlap at the session level.
+- libfuse's supported maximum is 100,000 workers;
+- `SingleThreaded` prevents callback overlap at the session level; and
+- `entry_ttl`, `attr_ttl`, and `negative_ttl` all default to `1s` (`DEFAULT_TTL`), with `0s`
+  on `negative_ttl` disabling negative-entry caching.
 
 In multi-threaded mode there is no callback ordering or automatic per-node/per-handle
 serialization. The session also requests the kernel's parallel-directory-operations capability
@@ -418,10 +423,10 @@ filesystem names, subtypes, and automatic unmounting, plus raw custom words. `No
 
 For path-based daemons, [`mount.rs`](typed-fuse/src/mount.rs) provides:
 
-- `MountConfig`, with `default_permissions` enabled by default;
-- `parse_option_words` and `build_mount_options`; and
-- `mount_blocking`, which wraps a `PathFilesystem`, selects single/multi-threaded dispatch, mounts,
-  and runs.
+- `MountConfig`, with `default_permissions` enabled and `SessionConfig::default()` TTLs by default;
+- `parse_option_words`, `build_mount_options`, and `build_session_config`; and
+- `mount_blocking`, which wraps a `PathFilesystem`, builds the session config (including TTLs and
+  single/multi-threaded dispatch), mounts, and runs.
 
 Call `mount_blocking` after daemonization. Forking after libfuse has initialized process state is
 unsafe.

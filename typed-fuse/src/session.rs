@@ -81,7 +81,9 @@ use libfuse_sys::fuse_lowlevel::{
 #[cfg(target_os = "macos")]
 use crate::darwin::{fuse_reply_attr_vanilla, fuse_reply_create_vanilla, fuse_reply_entry_vanilla};
 
-use typed_fuse_core::{Caller, Errno, FileLock, LookupReply, NodeFs, Runtime, XattrReply};
+use typed_fuse_core::{
+    Caller, DEFAULT_TTL, Errno, FileLock, LookupReply, NodeFs, Runtime, XattrReply,
+};
 
 use crate::conv::{
     attr_to_stat, entry_to_entry_param, negative_entry_param, setattr_from_raw, statfs_to_raw,
@@ -238,8 +240,15 @@ fn reply_ok(req: fuse_req_t) {
     unsafe { fuse_reply_err(req, 0) };
 }
 
-fn reply_entry(req: fuse_req_t, entry: &EntryReply, ttl: Duration) {
-    let param = entry_to_entry_param(entry.ino, entry.generation, &entry.attr, ttl);
+fn reply_entry<F: NodeFs>(req: fuse_req_t, entry: &EntryReply) {
+    let rt = holder_of::<F>(req);
+    let param = entry_to_entry_param(
+        entry.ino,
+        entry.generation,
+        &entry.attr,
+        rt.entry_ttl(),
+        rt.attr_ttl(),
+    );
     raw_reply_entry(req, &param);
 }
 
@@ -308,7 +317,7 @@ unsafe extern "C" fn lookup_shim<F: NodeFs>(
 ) {
     let name = try_name!(req, name);
     match call_fs::<F, _>(req, |rt, c| rt.lookup(parent, name, c)) {
-        Ok(LookupReply::Found(entry)) => reply_entry(req, &entry, holder_of::<F>(req).ttl()),
+        Ok(LookupReply::Found(entry)) => reply_entry::<F>(req, &entry),
         Ok(LookupReply::Negative) => reply_negative(req, holder_of::<F>(req).negative_ttl()),
         Err(e) => reply_err(req, e),
     }
@@ -341,7 +350,7 @@ unsafe extern "C" fn getattr_shim<F: NodeFs>(
     fi: *mut fuse_file_info,
 ) {
     match call_fs::<F, _>(req, |rt, c| rt.getattr(ino, fi_fh_opt(fi), c)) {
-        Ok(attr) => reply_attr(req, ino, &attr, holder_of::<F>(req).ttl()),
+        Ok(attr) => reply_attr(req, ino, &attr, holder_of::<F>(req).attr_ttl()),
         Err(e) => reply_err(req, e),
     }
 }
@@ -355,7 +364,7 @@ fn setattr_shim_impl<F: NodeFs>(
 ) {
     let set = setattr_from_raw(attr, to_set);
     match call_fs::<F, _>(req, |rt, c| rt.setattr(ino, fi_fh_opt(fi), &set, c)) {
-        Ok(a) => reply_attr(req, ino, &a, holder_of::<F>(req).ttl()),
+        Ok(a) => reply_attr(req, ino, &a, holder_of::<F>(req).attr_ttl()),
         Err(e) => reply_err(req, e),
     }
 }
@@ -407,7 +416,7 @@ unsafe extern "C" fn mknod_shim<F: NodeFs>(
     match call_fs::<F, _>(req, |rt, c| {
         rt.mknod(parent, name, mode as u32, rdev as u32, c.umask, c)
     }) {
-        Ok(entry) => reply_entry(req, &entry, holder_of::<F>(req).ttl()),
+        Ok(entry) => reply_entry::<F>(req, &entry),
         Err(e) => reply_err(req, e),
     }
 }
@@ -420,7 +429,7 @@ unsafe extern "C" fn mkdir_shim<F: NodeFs>(
 ) {
     let name = try_name!(req, name);
     match call_fs::<F, _>(req, |rt, c| rt.mkdir(parent, name, mode as u32, c.umask, c)) {
-        Ok(entry) => reply_entry(req, &entry, holder_of::<F>(req).ttl()),
+        Ok(entry) => reply_entry::<F>(req, &entry),
         Err(e) => reply_err(req, e),
     }
 }
@@ -458,7 +467,7 @@ unsafe extern "C" fn symlink_shim<F: NodeFs>(
     let link = try_name!(req, link);
     let name = try_name!(req, name);
     match call_fs::<F, _>(req, |rt, c| rt.symlink(parent, name, Path::new(link), c)) {
-        Ok(entry) => reply_entry(req, &entry, holder_of::<F>(req).ttl()),
+        Ok(entry) => reply_entry::<F>(req, &entry),
         Err(e) => reply_err(req, e),
     }
 }
@@ -489,7 +498,7 @@ unsafe extern "C" fn link_shim<F: NodeFs>(
 ) {
     let newname = try_name!(req, newname);
     match call_fs::<F, _>(req, |rt, c| rt.link(ino, newparent, newname, c)) {
-        Ok(entry) => reply_entry(req, &entry, holder_of::<F>(req).ttl()),
+        Ok(entry) => reply_entry::<F>(req, &entry),
         Err(e) => reply_err(req, e),
     }
 }
@@ -648,7 +657,8 @@ unsafe extern "C" fn readdirplus_shim<F: NodeFs>(
         return;
     }
     let fh = fi_fh(fi);
-    let mut buf = RawDirentBuf::new_plus(req, size, holder_of::<F>(req).ttl());
+    let rt = holder_of::<F>(req);
+    let mut buf = RawDirentBuf::new_plus(req, size, rt.entry_ttl(), rt.attr_ttl());
     match call_fs::<F, _>(req, |rt, c| {
         rt.readdirplus(ino, fh, off as u64, &mut buf, c)
     }) {
@@ -812,11 +822,13 @@ unsafe extern "C" fn create_shim<F: NodeFs>(
     }) {
         Ok((entry, reply)) => {
             apply_open(fi, reply.fh, reply.hints);
+            let rt = holder_of::<F>(req);
             let param = entry_to_entry_param(
                 entry.ino,
                 entry.generation,
                 &entry.attr,
-                holder_of::<F>(req).ttl(),
+                rt.entry_ttl(),
+                rt.attr_ttl(),
             );
             raw_reply_create(req, &param, fi as *const fuse_file_info);
         }
@@ -1174,18 +1186,38 @@ impl std::fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
-/// Runtime dispatch configuration for a FUSE session.
+/// Runtime dispatch and kernel cache configuration for a FUSE session.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SessionConfig {
     pub threading: ThreadingMode,
+    /// How long the kernel may cache positive directory entry lookups (`entry_timeout`).
+    pub entry_ttl: Duration,
+    /// How long the kernel may cache node attributes (`attr_timeout`).
+    pub attr_ttl: Duration,
+    /// How long the kernel may cache negative lookup results. Setting this to
+    /// [`Duration::ZERO`] replies with `ENOENT` directly without populating
+    /// the negative cache.
+    pub negative_ttl: Duration,
 }
 
 impl Default for SessionConfig {
     fn default() -> Self {
         Self {
             threading: ThreadingMode::MultiThreaded(ThreadPoolConfig::default()),
+            entry_ttl: DEFAULT_TTL,
+            attr_ttl: DEFAULT_TTL,
+            negative_ttl: DEFAULT_TTL,
         }
     }
+}
+
+fn build_runtime<F: NodeFs>(fs: F, config: &SessionConfig) -> Runtime<F> {
+    let mut runtime = Runtime::new(fs);
+    runtime.set_entry_ttl(config.entry_ttl);
+    runtime.set_attr_ttl(config.attr_ttl);
+    runtime.set_negative_ttl(config.negative_ttl);
+    runtime.set_parallel_dirops(matches!(config.threading, ThreadingMode::MultiThreaded(_)));
+    runtime
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1302,9 +1334,7 @@ impl<F: NodeFs> Session<F> {
 
         let ops = make_ops::<F>();
 
-        let mut runtime_value = Runtime::new(fs);
-        runtime_value
-            .set_parallel_dirops(matches!(config.threading, ThreadingMode::MultiThreaded(_)));
+        let runtime_value = build_runtime(fs, &config);
         let state = Box::into_raw(Box::new(SessionState {
             runtime: runtime_value,
             next_correlation_id: AtomicU64::new(1),
@@ -1686,14 +1716,47 @@ mod tests {
 
     #[test]
     fn session_config_defaults_to_libfuse_pool_defaults() {
+        let defaults = SessionConfig::default();
         assert_eq!(
-            SessionConfig::default().threading,
+            defaults.threading,
             ThreadingMode::MultiThreaded(ThreadPoolConfig {
                 max_threads: NonZeroU32::new(10).unwrap(),
                 max_idle_threads: None,
                 clone_fd: false,
             })
         );
+        assert_eq!(defaults.entry_ttl, DEFAULT_TTL);
+        assert_eq!(defaults.attr_ttl, DEFAULT_TTL);
+        assert_eq!(defaults.negative_ttl, DEFAULT_TTL);
+    }
+
+    #[test]
+    fn build_runtime_applies_session_config_ttls() {
+        let config = SessionConfig {
+            threading: ThreadingMode::SingleThreaded,
+            entry_ttl: Duration::from_secs(3),
+            attr_ttl: Duration::from_millis(250),
+            negative_ttl: Duration::ZERO,
+        };
+        let rt = build_runtime(NullFs, &config);
+        assert_eq!(rt.entry_ttl(), Duration::from_secs(3));
+        assert_eq!(rt.attr_ttl(), Duration::from_millis(250));
+        assert_eq!(rt.negative_ttl(), Duration::ZERO);
+    }
+
+    #[test]
+    fn session_new_with_config_applies_ttls() {
+        let config = SessionConfig {
+            threading: ThreadingMode::SingleThreaded,
+            entry_ttl: Duration::from_secs(7),
+            attr_ttl: Duration::from_millis(400),
+            negative_ttl: Duration::ZERO,
+        };
+        let session = Session::new_with_config(NullFs, &[], config).unwrap();
+        let rt = unsafe { &(*session.state).runtime };
+        assert_eq!(rt.entry_ttl(), Duration::from_secs(7));
+        assert_eq!(rt.attr_ttl(), Duration::from_millis(400));
+        assert_eq!(rt.negative_ttl(), Duration::ZERO);
     }
 
     #[test]

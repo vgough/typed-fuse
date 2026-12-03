@@ -133,19 +133,21 @@ pub(crate) fn attr_to_stat(ino: u64, attr: &NodeAttr) -> stat {
     st
 }
 
-/// Builds the `fuse_entry_param` reply for `ino`/`generation`/`attr`/`ttl`.
+/// Builds the `fuse_entry_param` reply for
+/// `ino`/`generation`/`attr`/`entry_ttl`/`attr_ttl`.
 pub(crate) fn entry_to_entry_param(
     ino: u64,
     generation: u64,
     attr: &NodeAttr,
-    ttl: Duration,
+    entry_ttl: Duration,
+    attr_ttl: Duration,
 ) -> fuse_entry_param {
     fuse_entry_param {
         ino,
         generation,
         attr: attr_to_stat(ino, attr),
-        attr_timeout: ttl.as_secs_f64(),
-        entry_timeout: ttl.as_secs_f64(),
+        attr_timeout: attr_ttl.as_secs_f64(),
+        entry_timeout: entry_ttl.as_secs_f64(),
     }
 }
 
@@ -347,11 +349,26 @@ mod tests {
     #[test]
     fn entry_to_entry_param_timeouts() {
         let attr = NodeAttr::default();
-        let param = entry_to_entry_param(7, 1, &attr, Duration::from_millis(1500));
+        let param = entry_to_entry_param(
+            7,
+            1,
+            &attr,
+            Duration::from_millis(1500),
+            Duration::from_millis(2500),
+        );
         assert_eq!(param.ino, 7);
         assert_eq!(param.generation, 1);
-        assert!((param.attr_timeout - 1.5).abs() < 1e-9);
         assert!((param.entry_timeout - 1.5).abs() < 1e-9);
+        assert!((param.attr_timeout - 2.5).abs() < 1e-9);
+    }
+
+    #[test]
+    fn negative_entry_param_sets_zero_ino_and_entry_timeout() {
+        let param = negative_entry_param(Duration::from_millis(750));
+        assert_eq!(param.ino, 0);
+        assert_eq!(param.generation, 0);
+        assert_eq!(param.attr_timeout, 0.0);
+        assert!((param.entry_timeout - 0.75).abs() < 1e-9);
     }
 
     #[cfg(target_os = "macos")]

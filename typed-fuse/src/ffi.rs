@@ -155,7 +155,8 @@ pub(crate) struct RawDirentBuf {
     capacity: usize,
     buf: Vec<u8>,
     format: Format,
-    ttl: std::time::Duration,
+    entry_ttl: std::time::Duration,
+    attr_ttl: std::time::Duration,
 }
 
 impl RawDirentBuf {
@@ -165,18 +166,25 @@ impl RawDirentBuf {
             capacity: size,
             buf: Vec::with_capacity(size),
             format: Format::Plain,
-            ttl: std::time::Duration::ZERO,
+            entry_ttl: std::time::Duration::ZERO,
+            attr_ttl: std::time::Duration::ZERO,
         }
     }
 
     /// Like [`RawDirentBuf::new`], but emits attribute-carrying READDIRPLUS entries.
-    pub(crate) fn new_plus(req: fuse_req_t, size: usize, ttl: std::time::Duration) -> Self {
+    pub(crate) fn new_plus(
+        req: fuse_req_t,
+        size: usize,
+        entry_ttl: std::time::Duration,
+        attr_ttl: std::time::Duration,
+    ) -> Self {
         RawDirentBuf {
             req,
             capacity: size,
             buf: Vec::with_capacity(size),
             format: Format::Plus,
-            ttl,
+            entry_ttl,
+            attr_ttl,
         }
     }
 
@@ -228,8 +236,13 @@ impl RuntimePlusSink for RawDirentBuf {
             Ok(c) => c,
             Err(_) => return true,
         };
-        let param =
-            crate::conv::entry_to_entry_param(entry.ino, entry.generation, &entry.attr, self.ttl);
+        let param = crate::conv::entry_to_entry_param(
+            entry.ino,
+            entry.generation,
+            &entry.attr,
+            self.entry_ttl,
+            self.attr_ttl,
+        );
         let entry_size =
             raw_add_direntry_plus(self.req, ptr::null_mut(), 0, cname.as_ptr(), &param, 0);
         if self.buf.len() + entry_size > self.capacity {

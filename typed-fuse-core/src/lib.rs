@@ -29,5 +29,6 @@ pub use path_fs::{
     PathEntry, PathFilesystem, PathNode, PathNodeFs, PathNodeRef, PathOp, PathPlusDirSink, replay,
 };
 pub use runtime::{
-    Cx, EntryReply, LookupReply, NodeRef, NodeTable, OpenReply, Runtime, RuntimePlusSink,
+    Cx, DEFAULT_TTL, EntryReply, LookupReply, NodeRef, NodeTable, OpenReply, Runtime,
+    RuntimePlusSink,
 };
